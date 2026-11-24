@@ -285,3 +285,209 @@ def generate_invoice_pdf(invoice):
 
     buffer.seek(0)
     return buffer
+
+
+
+def generate_order_availability_pdf(order):
+    """Create a dealer-facing stock availability snapshot for a submitted order.
+
+    This is intentionally not a tax invoice and does not represent admin approval
+    or a commitment to supply the quantities shown as available.
+    """
+    buffer = BytesIO()
+    document = SimpleDocTemplate(
+        buffer,
+        pagesize=A4,
+        rightMargin=16 * mm,
+        leftMargin=16 * mm,
+        topMargin=14 * mm,
+        bottomMargin=14 * mm,
+        title=f"Order Availability {order.get('order_number', '')}",
+    )
+
+    styles = getSampleStyleSheet()
+    styles.add(ParagraphStyle(
+        name="AvailabilityTitle",
+        parent=styles["Title"],
+        fontName="ArialUnicode",
+        fontSize=18,
+        leading=22,
+        textColor=colors.HexColor("#172033"),
+        alignment=TA_RIGHT,
+        spaceAfter=2,
+    ))
+    styles.add(ParagraphStyle(
+        name="AvailabilityMeta",
+        parent=styles["Normal"],
+        fontName="ArialUnicode",
+        fontSize=8,
+        leading=12,
+        textColor=colors.HexColor("#667085"),
+    ))
+    styles.add(ParagraphStyle(
+        name="AvailabilityProduct",
+        parent=styles["Normal"],
+        fontName="ArialUnicode",
+        fontSize=9,
+        leading=12,
+        textColor=colors.HexColor("#263244"),
+    ))
+    styles.add(ParagraphStyle(
+        name="AvailabilitySmall",
+        parent=styles["Normal"],
+        fontName="ArialUnicode",
+        fontSize=7,
+        leading=10,
+        textColor=colors.HexColor("#667085"),
+    ))
+    styles.add(ParagraphStyle(
+        name="AvailabilityNote",
+        parent=styles["Normal"],
+        fontName="ArialUnicode",
+        fontSize=8,
+        leading=12,
+        textColor=colors.HexColor("#7A4B00"),
+    ))
+
+    def safe(value):
+        return escape(str(value if value not in (None, "") else "—"))
+
+    story = []
+    if LOGO_PATH.exists():
+        logo = Image(str(LOGO_PATH), width=42 * mm, height=17.5 * mm)
+        logo.hAlign = "LEFT"
+    else:
+        logo = Paragraph(f"<b><font color='#F0441B'>{BRAND_NAME}</font></b>", styles["Heading1"])
+
+    heading = Paragraph("ORDER AVAILABILITY REPORT", styles["AvailabilityTitle"])
+    header = Table([[logo, heading]], colWidths=[78 * mm, 96 * mm])
+    header.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (1, 0), (1, 0), "RIGHT"),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ("LINEBELOW", (0, 0), (-1, -1), 1, colors.HexColor("#D9DEE7")),
+    ]))
+    story.append(header)
+    story.append(Spacer(1, 5 * mm))
+
+    created_at = order.get("created_at")
+    if hasattr(created_at, "strftime"):
+        created_at = created_at.strftime("%d %B %Y, %I:%M %p UTC")
+
+    dealer_block = (
+        f"<b>Dealer / Business</b><br/>{safe(order.get('business_name'))}<br/>"
+        f"{safe(order.get('contact_name'))} · {safe(order.get('phone'))}<br/>"
+        f"{safe(order.get('address'))}"
+    )
+    order_block = (
+        f"<b>Order Number</b><br/>{safe(order.get('order_number'))}<br/><br/>"
+        f"<b>Order Date</b><br/>{safe(created_at)}<br/><br/>"
+        f"<b>Order Status</b><br/>{safe(order.get('status', 'Awaiting Confirmation'))}"
+    )
+    meta = Table([
+        [Paragraph(dealer_block, styles["AvailabilityMeta"]),
+         Paragraph(order_block, styles["AvailabilityMeta"])],
+    ], colWidths=[100 * mm, 74 * mm])
+    meta.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#F6F7F9")),
+        ("BOX", (0, 0), (-1, -1), .5, colors.HexColor("#E2E6EC")),
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 9),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 9),
+    ]))
+    story.append(meta)
+    story.append(Spacer(1, 7 * mm))
+
+    in_stock = []
+    not_fully_available = []
+    for item in order.get("items", []):
+        requested = int(item.get("requested_quantity", item.get("quantity", 0)) or 0)
+        available = int(item.get("available_quantity", requested) or 0)
+        pending = int(item.get("pending_quantity", max(0, requested - available)) or 0)
+        row = {
+            "name": item.get("name"),
+            "sku": item.get("sku"),
+            "requested": requested,
+            "available": available,
+            "pending": pending,
+        }
+        if pending <= 0 and available >= requested:
+            in_stock.append(row)
+        else:
+            not_fully_available.append(row)
+
+    def availability_panel(title, rows, header_color, empty_message):
+        panel_data = [[Paragraph(f"<b>{safe(title)}</b>", styles["AvailabilityProduct"])]]
+        if not rows:
+            panel_data.append([Paragraph(empty_message, styles["AvailabilitySmall"])])
+        for item in rows:
+            panel_data.append([Paragraph(
+                f"<b>{safe(item['name'])}</b><br/>"
+                f"<font color='#667085'>SKU: {safe(item['sku'])}</font><br/>"
+                f"Requested: <b>{item['requested']}</b> &nbsp; "
+                f"Available: <b>{item['available']}</b> &nbsp; "
+                f"Pending: <b>{item['pending']}</b>",
+                styles["AvailabilityProduct"]
+            )])
+        panel = Table(panel_data, colWidths=[84 * mm])
+        commands = [
+            ("BACKGROUND", (0, 0), (-1, 0), header_color),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("BOX", (0, 0), (-1, -1), .6, colors.HexColor("#DDE2E8")),
+            ("INNERGRID", (0, 1), (-1, -1), .35, colors.HexColor("#E6E9EE")),
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 7),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+            ("TOPPADDING", (0, 0), (-1, -1), 8),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+        ]
+        panel.setStyle(TableStyle(commands))
+        return panel
+
+    left_panel = availability_panel(
+        "IN STOCK", in_stock, colors.HexColor("#23834A"),
+        "No fully available products in this order."
+    )
+    right_panel = availability_panel(
+        "OUT OF STOCK / LIMITED STOCK", not_fully_available,
+        colors.HexColor("#C93636"),
+        "All ordered products are available in the recorded stock snapshot."
+    )
+    columns = Table([[left_panel, right_panel]], colWidths=[87 * mm, 87 * mm])
+    columns.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    story.append(columns)
+    story.append(Spacer(1, 7 * mm))
+
+    disclaimer = (
+        "<b>Important:</b> This report shows the inventory snapshot captured when "
+        "the order was submitted. It is not a tax invoice, proof of payment, "
+        "admin approval, or a guarantee that stock has been reserved. Final "
+        "availability and supply are subject to DYABROS admin confirmation."
+    )
+    note = Table([[Paragraph(disclaimer, styles["AvailabilityNote"])]], colWidths=[174 * mm])
+    note.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF7E6")),
+        ("BOX", (0, 0), (-1, -1), .5, colors.HexColor("#F2D49A")),
+        ("LEFTPADDING", (0, 0), (-1, -1), 9),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 9),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+    story.append(note)
+    story.append(Spacer(1, 5 * mm))
+    story.append(Paragraph(
+        f"Generated electronically by {BRAND_NAME} · {safe(BRAND_PHONE)} · {safe(BRAND_EMAIL)}",
+        styles["AvailabilitySmall"],
+    ))
+
+    document.build(story)
+    buffer.seek(0)
+    return buffer

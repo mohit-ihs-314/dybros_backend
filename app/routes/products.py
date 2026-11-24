@@ -201,3 +201,40 @@ def update_product(product_id):
             "success": False,
             "message": str(error)
         }), 400
+
+
+
+
+# ADMIN — restore an archived product
+@products_bp.route("/<product_id>/activate", methods=["PATCH"])
+@admin_required
+def activate_product(product_id):
+    try:
+        product = Product.get_by_id(product_id)
+        if not product:
+            return jsonify({"success": False, "message": "Product not found."}), 404
+
+        Product.activate(product_id)
+        return jsonify({
+            "success": True,
+            "message": "Product restored to the active catalogue."
+        }), 200
+    except ValueError as error:
+        return jsonify({"success": False, "message": str(error)}), 400
+
+# ADMIN — deactivate product (soft delete)
+@products_bp.route("/<product_id>", methods=["DELETE"])
+@admin_required
+def deactivate_product(product_id):
+    try:
+        product = Product.get_by_id(product_id)
+        if not product:
+            return jsonify({"success": False, "message": "Product not found."}), 404
+
+        Product.deactivate(product_id)
+        return jsonify({
+            "success": True,
+            "message": "Product moved out of the active catalogue."
+        }), 200
+    except ValueError as error:
+        return jsonify({"success": False, "message": str(error)}), 400

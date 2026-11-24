@@ -215,3 +215,21 @@ class Product:
         )
 
         return result.modified_count > 0
+
+
+    @staticmethod
+    def activate(product_id: str):
+        if not ObjectId.is_valid(product_id):
+            raise ValueError("Invalid product ID.")
+
+        result = get_db().products.update_one(
+            {"_id": ObjectId(product_id)},
+            {
+                "$set": {
+                    "is_active": True,
+                    "updated_at": datetime.now(timezone.utc),
+                }
+            }
+        )
+
+        return result.modified_count > 0

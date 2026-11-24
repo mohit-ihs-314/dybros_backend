@@ -1,12 +1,13 @@
 from datetime import datetime, timezone
 from bson import ObjectId
-from flask import Blueprint, jsonify, request
-from flask_jwt_extended import get_jwt_identity
+from flask import Blueprint, jsonify, request, send_file
+from flask_jwt_extended import get_jwt, get_jwt_identity
 import math
 
 from app.extensions import get_db
 from app.models import Order
 from app.models.invoice import Invoice
+from app.utils.invoice_pdf import generate_order_availability_pdf
 from app.utils.auth import (
     admin_or_dealer_required,
     admin_required,
@@ -35,6 +36,11 @@ def serialize_order(order):
                 "sku": item["sku"],
                 "price": item["price"],
                 "quantity": item["quantity"],
+                "requested_quantity": item.get("requested_quantity", item["quantity"]),
+                "stock_at_order": item.get("stock_at_order", item.get("available_quantity", item["quantity"])),
+                "available_quantity": item.get("available_quantity", item["quantity"]),
+                "pending_quantity": item.get("pending_quantity", 0),
+                "availability_status": item.get("availability_status", "In Stock"),
                 "line_total": item["line_total"],
             }
             for item in order.get("items", [])
@@ -174,6 +180,43 @@ def get_order(order_id):
         "success": True,
         "order": serialize_order(order),
     }), 200
+
+
+@orders_bp.route("/<order_id>/availability-pdf", methods=["GET"])
+@admin_or_dealer_required
+def download_order_availability_pdf(order_id):
+    """Download the stock snapshot saved when this order was submitted."""
+    if not ObjectId.is_valid(order_id):
+        return jsonify({
+            "success": False,
+            "message": "Invalid order ID."
+        }), 400
+
+    order = get_db().orders.find_one({"_id": ObjectId(order_id)})
+
+    if not order:
+        return jsonify({
+            "success": False,
+            "message": "Order not found."
+        }), 404
+
+    claims = get_jwt()
+    if claims.get("role") == "dealer" and order.get("dealer_id") != get_jwt_identity():
+        return jsonify({
+            "success": False,
+            "message": "You cannot access another dealer's order."
+        }), 403
+
+    pdf_buffer = generate_order_availability_pdf(order)
+    order_number = order.get("order_number", str(order_id))
+    filename = f"DYABROS-Order-Availability-{order_number}.pdf"
+
+    return send_file(
+        pdf_buffer,
+        mimetype="application/pdf",
+        as_attachment=True,
+        download_name=filename,
+    )
 
 
 @orders_bp.route("/<order_id>/status", methods=["PATCH"])

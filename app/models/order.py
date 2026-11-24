@@ -59,10 +59,19 @@ class Order:
                     f'{product["name"]}: Minimum order quantity is {product["moq"]}.'
                 )
 
-            if quantity > product["stock"]:
-                raise ValueError(
-                    f'{product["name"]}: Only {product["stock"]} units available.'
-                )
+            # Capture stock at the moment the dealer submits the order.
+            # Do not reserve or deduct stock here: the order is still awaiting
+            # admin approval. The PDF will clearly label this as a snapshot.
+            try:
+                stock_at_order = max(0, int(product.get("stock", 0) or 0))
+            except (TypeError, ValueError):
+                stock_at_order = 0
+
+            available_quantity = min(quantity, stock_at_order)
+            pending_quantity = max(0, quantity - available_quantity)
+            availability_status = (
+                "In Stock" if pending_quantity == 0 else "Out of Stock"
+            )
 
             price = round(float(product["price"]), 2)
             line_total = round(price * quantity, 2)
@@ -74,7 +83,13 @@ class Order:
                 "name": product["name"],
                 "sku": product["sku"],
                 "price": price,
+                # quantity remains the quantity requested by the dealer.
                 "quantity": quantity,
+                "requested_quantity": quantity,
+                "stock_at_order": stock_at_order,
+                "available_quantity": available_quantity,
+                "pending_quantity": pending_quantity,
+                "availability_status": availability_status,
                 "line_total": line_total
             })
 
