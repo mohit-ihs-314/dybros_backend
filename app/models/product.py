@@ -26,6 +26,7 @@ class Product:
         variety: str = None,
         images: list = None,
         description: str = None,
+        is_new_arrival: bool = False,
     ) -> str:
 
         name = name.strip()
@@ -78,6 +79,7 @@ class Product:
             "images": clean_images,
             "tone": tone.strip() if tone else None,
             "is_active": True,
+            "is_new_arrival": bool(is_new_arrival),
             "created_by": created_by,
             "created_at": now,
             "updated_at": now,
@@ -121,7 +123,7 @@ class Product:
             "name", "spec", "price", "moq",
             "stock", "category", "image", "tone",
             "brand", "model", "variety",
-            "images", "description",
+            "images", "description", "is_new_arrival",
         }
 
         clean_updates = {
@@ -174,6 +176,9 @@ class Product:
                 raise ValueError("Stock cannot be negative.")
 
             clean_updates["stock"] = stock
+
+        if "is_new_arrival" in clean_updates and not isinstance(clean_updates["is_new_arrival"], bool):
+            raise ValueError("is_new_arrival must be a boolean.")
 
         if "images" in clean_updates:
             images = clean_updates["images"]

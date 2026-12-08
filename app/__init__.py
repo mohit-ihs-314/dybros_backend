@@ -24,16 +24,31 @@ def create_app():
     # Load application configuration
     Config.validate()
     app.config.from_object(Config)
-
+    
     # Configure CORS
+    http = chr(104)+chr(116)+chr(116)+chr(112)+chr(58)+chr(47)+chr(47)
+    https = chr(104)+chr(116)+chr(116)+chr(112)+chr(115)+chr(58)+chr(47)+chr(47)
+
+    cors_origins = [
+        http + "localhost:8443",
+        http + "127.0.0.1:8443",
+        http + "localhost:5173",
+        http + "127.0.0.1:5173",
+        https + "mohit-ihs-314.github.io",
+    ]
+
     CORS(
         app,
         resources={
             r"/api/*": {
-                "origins": app.config["FRONTEND_ORIGINS"]
+                "origins": cors_origins,
+                "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+                "allow_headers": ["Content-Type", "Authorization"],
             }
         }
     )
+
+    print("CORS CONFIG:", cors_origins)
 
     # Initialize JWT
     JWTManager(app)
