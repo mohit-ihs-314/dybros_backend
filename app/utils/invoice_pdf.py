@@ -1,7 +1,7 @@
-
 from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
+import re
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_RIGHT
@@ -287,12 +287,13 @@ def generate_invoice_pdf(invoice):
     return buffer
 
 
-
 def generate_order_availability_pdf(order):
     """Create a dealer-facing stock availability snapshot for a submitted order.
 
-    This is intentionally not a tax invoice and does not represent admin approval
-    or a commitment to supply the quantities shown as available.
+    The requested product identity is displayed separately from the inventory
+    product used for stock matching. This prevents a matched inventory variant
+    (for example OLED) from being shown as the dealer's requested variant
+    (for example Curve Incell).
     """
     buffer = BytesIO()
     document = SimpleDocTemplate(
@@ -352,12 +353,116 @@ def generate_order_availability_pdf(order):
     def safe(value):
         return escape(str(value if value not in (None, "") else "—"))
 
+    def first_non_empty(item, *keys):
+        """Return the first non-empty value from the supplied item keys."""
+        for key in keys:
+            value = item.get(key)
+            if value is not None and str(value).strip():
+                return str(value).strip()
+        return ""
+
+    def requested_product_details(item):
+        """Build the displayed identity from the dealer request, never from a
+        different inventory variant used only as a stock/reference record.
+        """
+        requested_brand = first_non_empty(
+            item, "requested_brand", "requestedBrand"
+        )
+        requested_model = first_non_empty(
+            item, "requested_model", "requestedModel"
+        )
+
+        # The frontend currently sends requestedPartType and
+        # requestedSubcategory. Older/newer API versions may use
+        # requested_variant / requestedVariant instead.
+        requested_variant = first_non_empty(
+            item,
+            "requested_variant",
+            "requestedVariant",
+            "requested_part_type",
+            "requestedPartType",
+            "requested_variant_name",
+            "requestedVariantName",
+        )
+        requested_subcategory = first_non_empty(
+            item,
+            "requested_subcategory",
+            "requestedSubcategory",
+            "requested_part_subcategory",
+            "requestedPartSubcategory",
+        )
+
+        requested_name = first_non_empty(
+            item,
+            "requested_name",
+            "requestedName",
+            "requested_product_name",
+            "requestedProductName",
+        )
+        requested_sku = first_non_empty(
+            item, "requested_sku", "requestedSku"
+        )
+
+        # Combine the requested type and subcategory without duplicating text.
+        if requested_subcategory:
+            if requested_subcategory.casefold() not in requested_variant.casefold():
+                requested_variant = (
+                    f"{requested_variant} {requested_subcategory}".strip()
+                )
+            elif not requested_variant:
+                requested_variant = requested_subcategory
+
+        if requested_name:
+            display_name = requested_name
+            if requested_variant and requested_variant.casefold() not in display_name.casefold():
+                display_name = f"{display_name} {requested_variant}".strip()
+        else:
+            base_name = " ".join(
+                value for value in (requested_brand, requested_model) if value
+            ).strip()
+
+            if not base_name:
+                # Legacy orders may not contain requested identity fields.
+                base_name = first_non_empty(item, "name") or "Unknown Product"
+
+            display_name = base_name
+            if requested_variant and requested_variant.casefold() not in display_name.casefold():
+                display_name = f"{display_name} {requested_variant}".strip()
+
+        has_requested_identity = bool(
+            requested_name
+            or requested_model
+            or requested_brand
+            or requested_variant
+        )
+
+        if requested_sku:
+            display_sku = requested_sku
+        elif has_requested_identity:
+            # Never expose the matched inventory SKU as the requested SKU.
+            slug = re.sub(
+                r"[^a-z0-9]+",
+                "-",
+                display_name.lower()
+            ).strip("-")
+            display_sku = f"REQUEST-{slug}" if slug else "REQUESTED-PRODUCT"
+        else:
+            # Backward compatibility for orders created before requested
+            # identity fields were introduced.
+            display_sku = first_non_empty(item, "sku") or "—"
+
+        return display_name, display_sku
+
+
     story = []
     if LOGO_PATH.exists():
         logo = Image(str(LOGO_PATH), width=42 * mm, height=17.5 * mm)
         logo.hAlign = "LEFT"
     else:
-        logo = Paragraph(f"<b><font color='#F0441B'>{BRAND_NAME}</font></b>", styles["Heading1"])
+        logo = Paragraph(
+            f"<b><font color='#F0441B'>{BRAND_NAME}</font></b>",
+            styles["Heading1"]
+        )
 
     heading = Paragraph("ORDER AVAILABILITY REPORT", styles["AvailabilityTitle"])
     header = Table([[logo, heading]], colWidths=[78 * mm, 96 * mm])
@@ -402,26 +507,41 @@ def generate_order_availability_pdf(order):
 
     in_stock = []
     not_fully_available = []
+
     for item in order.get("items", []):
-        requested = int(item.get("requested_quantity", item.get("quantity", 0)) or 0)
+        requested = int(
+            item.get("requested_quantity", item.get("quantity", 0)) or 0
+        )
         available = int(item.get("available_quantity", requested) or 0)
-        pending = int(item.get("pending_quantity", max(0, requested - available)) or 0)
+        pending = int(
+            item.get("pending_quantity", max(0, requested - available)) or 0
+        )
+
+        display_name, display_sku = requested_product_details(item)
+
         row = {
-            "name": item.get("name"),
-            "sku": item.get("sku"),
+            "name": display_name,
+            "sku": display_sku,
             "requested": requested,
             "available": available,
             "pending": pending,
         }
+
         if pending <= 0 and available >= requested:
             in_stock.append(row)
         else:
             not_fully_available.append(row)
 
     def availability_panel(title, rows, header_color, empty_message):
-        panel_data = [[Paragraph(f"<b>{safe(title)}</b>", styles["AvailabilityProduct"])]]
+        panel_data = [[
+            Paragraph(f"<b>{safe(title)}</b>", styles["AvailabilityProduct"])
+        ]]
+
         if not rows:
-            panel_data.append([Paragraph(empty_message, styles["AvailabilitySmall"])])
+            panel_data.append([
+                Paragraph(empty_message, styles["AvailabilitySmall"])
+            ])
+
         for item in rows:
             panel_data.append([Paragraph(
                 f"<b>{safe(item['name'])}</b><br/>"
@@ -431,6 +551,7 @@ def generate_order_availability_pdf(order):
                 f"Pending: <b>{item['pending']}</b>",
                 styles["AvailabilityProduct"]
             )])
+
         panel = Table(panel_data, colWidths=[84 * mm])
         commands = [
             ("BACKGROUND", (0, 0), (-1, 0), header_color),
@@ -451,7 +572,8 @@ def generate_order_availability_pdf(order):
         "No fully available products in this order."
     )
     right_panel = availability_panel(
-        "OUT OF STOCK / LIMITED STOCK", not_fully_available,
+        "OUT OF STOCK / LIMITED STOCK",
+        not_fully_available,
         colors.HexColor("#C93636"),
         "All ordered products are available in the recorded stock snapshot."
     )
@@ -472,7 +594,10 @@ def generate_order_availability_pdf(order):
         "admin approval, or a guarantee that stock has been reserved. Final "
         "availability and supply are subject to DYABROS admin confirmation."
     )
-    note = Table([[Paragraph(disclaimer, styles["AvailabilityNote"])]], colWidths=[174 * mm])
+    note = Table(
+        [[Paragraph(disclaimer, styles["AvailabilityNote"])]],
+        colWidths=[174 * mm]
+    )
     note.setStyle(TableStyle([
         ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF7E6")),
         ("BOX", (0, 0), (-1, -1), .5, colors.HexColor("#F2D49A")),
@@ -484,7 +609,8 @@ def generate_order_availability_pdf(order):
     story.append(note)
     story.append(Spacer(1, 5 * mm))
     story.append(Paragraph(
-        f"Generated electronically by {BRAND_NAME} · {safe(BRAND_PHONE)} · {safe(BRAND_EMAIL)}",
+        f"Generated electronically by {BRAND_NAME} · "
+        f"{safe(BRAND_PHONE)} · {safe(BRAND_EMAIL)}",
         styles["AvailabilitySmall"],
     ))
 
