@@ -6,6 +6,7 @@ from flask_jwt_extended import JWTManager
 from app.config import Config
 from app.extensions import init_mongodb
 from app.database import initialize_database
+
 from app.routes.health import health_bp
 from app.routes.auth import auth_bp
 from app.routes.products import products_bp
@@ -21,42 +22,66 @@ def create_app():
 
     app = Flask(__name__)
 
-    # Load application configuration
-    Config.validate()
-    app.config.from_object(Config)
-    
-    # Configure CORS
-    http = chr(104)+chr(116)+chr(116)+chr(112)+chr(58)+chr(47)+chr(47)
-    https = chr(104)+chr(116)+chr(116)+chr(112)+chr(115)+chr(58)+chr(47)+chr(47)
+    # --------------------------------------------------
+    # LOAD CONFIGURATION
+    # --------------------------------------------------
 
-    cors_origins = [
-        http + "localhost:8443",
-        http + "127.0.0.1:8443",
-        http + "localhost:5173",
-        http + "127.0.0.1:5173",
-        https + "mohit-ihs-314.github.io",
-    ]
+    app.config.from_object(Config)
+
+    # Validate configuration
+    Config.validate()
+
+    # --------------------------------------------------
+    # CORS CONFIGURATION
+    # --------------------------------------------------
+
+    cors_origins = Config.FRONTEND_ORIGINS
 
     CORS(
         app,
         resources={
             r"/api/*": {
-                "origins": cors_origins,
-                "methods": ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-                "allow_headers": ["Content-Type", "Authorization"],
+                "origins": cors_origins
             }
-        }
+        },
+        methods=[
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE",
+            "OPTIONS"
+        ],
+        allow_headers=[
+            "Content-Type",
+            "Authorization",
+            "Accept"
+        ],
+        supports_credentials=True,
+        max_age=600
     )
 
-    print("CORS CONFIG:", cors_origins)
+    app.logger.info(
+        "CORS allowed origins: %s",
+        cors_origins
+    )
 
-    # Initialize JWT
+    # --------------------------------------------------
+    # JWT INITIALIZATION
+    # --------------------------------------------------
+
     JWTManager(app)
 
-    # Initialize MongoDB connection
+    # --------------------------------------------------
+    # MONGODB INITIALIZATION
+    # --------------------------------------------------
+
     init_mongodb(app)
 
-    # Initialize database collections and indexes
+    # --------------------------------------------------
+    # DATABASE INITIALIZATION
+    # --------------------------------------------------
+
     database_info = initialize_database()
 
     app.logger.info(
@@ -64,17 +89,15 @@ def create_app():
         database_info
     )
 
-    # Register routes
+    # --------------------------------------------------
+    # REGISTER BLUEPRINTS
+    # --------------------------------------------------
+
     app.register_blueprint(health_bp)
-
     app.register_blueprint(auth_bp)
-
     app.register_blueprint(products_bp)
-
     app.register_blueprint(orders_bp)
-
     app.register_blueprint(dealers_bp)
-
     app.register_blueprint(invoices_bp)
 
     return app

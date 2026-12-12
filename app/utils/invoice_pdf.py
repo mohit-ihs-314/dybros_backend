@@ -17,6 +17,7 @@ from reportlab.platypus import (
     Table,
     TableStyle,
     Image,
+    PageBreak,
 )
 
 
@@ -456,7 +457,7 @@ def generate_order_availability_pdf(order):
 
     story = []
     if LOGO_PATH.exists():
-        logo = Image(str(LOGO_PATH), width=42 * mm, height=17.5 * mm)
+        logo = Image(str(LOGO_PATH), width=48 * mm, height=20 * mm)
         logo.hAlign = "LEFT"
     else:
         logo = Paragraph(
@@ -532,6 +533,7 @@ def generate_order_availability_pdf(order):
         else:
             not_fully_available.append(row)
 
+    
     def availability_panel(title, rows, header_color, empty_message):
         panel_data = [[
             Paragraph(f"<b>{safe(title)}</b>", styles["AvailabilityProduct"])
@@ -553,7 +555,7 @@ def generate_order_availability_pdf(order):
             )])
 
         panel = Table(panel_data, colWidths=[84 * mm])
-        commands = [
+        panel.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), header_color),
             ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
             ("BOX", (0, 0), (-1, -1), .6, colors.HexColor("#DDE2E8")),
@@ -563,30 +565,106 @@ def generate_order_availability_pdf(order):
             ("RIGHTPADDING", (0, 0), (-1, -1), 7),
             ("TOPPADDING", (0, 0), (-1, -1), 8),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-        ]
-        panel.setStyle(TableStyle(commands))
+        ]))
         return panel
 
-    left_panel = availability_panel(
-        "IN STOCK", in_stock, colors.HexColor("#23834A"),
-        "No fully available products in this order."
+
+    def panel_pages(rows, title, header_color, empty_message, first_page_height):
+        """Split a panel into page-sized chunks while keeping its own rows together."""
+        chunks = []
+        current_rows = []
+        available_height = first_page_height
+
+        items = rows if rows else [None]
+
+        for item in items:
+            candidate_rows = current_rows + ([item] if item is not None else [])
+            candidate = availability_panel(
+                title, candidate_rows, header_color, empty_message
+            )
+            _, height = candidate.wrap(84 * mm, available_height)
+
+            if height > available_height and current_rows:
+                chunks.append(availability_panel(
+                    title, current_rows, header_color, empty_message
+                ))
+                current_rows = [item] if item is not None else []
+                available_height = document.height - 12 * mm
+            else:
+                current_rows = candidate_rows
+
+        if current_rows or not chunks:
+            chunks.append(availability_panel(
+                title, current_rows, header_color, empty_message
+            ))
+
+        return chunks
+
+
+    # Calculate the space already used by the report header and order details.
+    used_height = 0
+    for flowable in story:
+        _, flowable_height = flowable.wrap(document.width, document.height)
+        used_height += flowable_height
+
+    first_page_height = document.height - used_height - 8 * mm
+
+    # If too little space remains, start the product panels on a fresh page.
+    if first_page_height < 35 * mm:
+        story.append(PageBreak())
+        first_page_height = document.height - 12 * mm
+
+    left_pages = panel_pages(
+        in_stock,
+        "IN STOCK",
+        colors.HexColor("#23834A"),
+        "No fully available products in this order.",
+        first_page_height
     )
-    right_panel = availability_panel(
-        "OUT OF STOCK / LIMITED STOCK",
+
+    right_pages = panel_pages(
         not_fully_available,
+        "OUT OF STOCK / LIMITED STOCK",
         colors.HexColor("#C93636"),
-        "All ordered products are available in the recorded stock snapshot."
+        "All ordered products are available in the recorded stock snapshot.",
+        first_page_height
     )
-    columns = Table([[left_panel, right_panel]], colWidths=[87 * mm, 87 * mm])
-    columns.setStyle(TableStyle([
-        ("VALIGN", (0, 0), (-1, -1), "TOP"),
-        ("LEFTPADDING", (0, 0), (-1, -1), 0),
-        ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-        ("TOPPADDING", (0, 0), (-1, -1), 0),
-        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
-    ]))
-    story.append(columns)
+
+    # Keep both panels side by side; each column can finish independently.
+    total_pages = max(len(left_pages), len(right_pages))
+
+    for page_index in range(total_pages):
+        if page_index > 0:
+            story.append(PageBreak())
+
+        left_panel = (
+            left_pages[page_index]
+            if page_index < len(left_pages)
+            else Spacer(1, 0)
+        )
+
+        right_panel = (
+            right_pages[page_index]
+            if page_index < len(right_pages)
+            else Spacer(1, 0)
+        )
+
+        columns = Table(
+            [[left_panel, right_panel]],
+            colWidths=[87 * mm, 87 * mm]
+        )
+        columns.setStyle(TableStyle([
+            ("VALIGN", (0, 0), (-1, -1), "TOP"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 0),
+            ("RIGHTPADDING", (0, 0), (-1, -1), 3),
+            ("TOPPADDING", (0, 0), (-1, -1), 0),
+            ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+        ]))
+
+        story.append(columns)
+
     story.append(Spacer(1, 7 * mm))
+
 
     disclaimer = (
         "<b>Important:</b> This report shows the inventory snapshot captured when "
