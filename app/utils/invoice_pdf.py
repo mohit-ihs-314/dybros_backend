@@ -113,7 +113,7 @@ def generate_invoice_pdf(invoice):
     story = []
 
     # Header with actual DYABROS logo
-    logo = Image(str(LOGO_PATH), width=48 * mm, height=20 * mm)
+    logo = Image(str(LOGO_PATH), width=20 * mm, height=20 * mm)
     logo.hAlign = "LEFT"
 
     header = Table(
