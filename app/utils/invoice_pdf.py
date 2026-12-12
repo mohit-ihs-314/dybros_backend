@@ -457,7 +457,7 @@ def generate_order_availability_pdf(order):
 
     story = []
     if LOGO_PATH.exists():
-        logo = Image(str(LOGO_PATH), width=48 * mm, height=20 * mm)
+        logo = Image(str(LOGO_PATH), width=5 * mm, height=20 * mm)
         logo.hAlign = "LEFT"
     else:
         logo = Paragraph(
