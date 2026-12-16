@@ -5,6 +5,7 @@ from app.models import Dealer
 from app.extensions import get_db
 from app.utils.auth import admin_required
 from bson import ObjectId
+from app.services.geocoding import geocode_address
 
 
 dealers_bp = Blueprint("dealers", __name__, url_prefix="/api/dealers")
@@ -56,6 +57,9 @@ def create_dealer():
         }), 400
 
     try:
+        address = data.get("address")
+        coordinates = geocode_address(address) if address else None
+
         dealer_id = Dealer.create(
             dealer_id=data["dealer_id"],
             business_name=data["business_name"],
@@ -64,7 +68,9 @@ def create_dealer():
             password=data["password"],
             email=data.get("email"),
             gst_number=data.get("gst_number"),
-            address=data.get("address"),
+            address=address,
+            latitude=coordinates["latitude"] if coordinates else None,
+            longitude=coordinates["longitude"] if coordinates else None,
         )
 
         return jsonify({
@@ -130,7 +136,9 @@ def update_dealer(dealer_id):
         "phone",
         "email",
         "gst_number",
-        "address"
+        "address",
+        "latitude",
+        "longitude"
     ]
 
     updates = {}
@@ -139,13 +147,37 @@ def update_dealer(dealer_id):
         if field in data:
             value = data[field]
 
-            if not isinstance(value, str):
-                return jsonify({
-                    "success": False,
-                    "message": f"Invalid value for {field}."
-                }), 400
+            if field in ["latitude", "longitude"]:
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    return jsonify({
+                        "success": False,
+                        "message": f"Invalid value for {field}."
+                    }), 400
 
-            updates[field] = value.strip()
+                if field == "latitude" and not -90 <= value <= 90:
+                    return jsonify({
+                        "success": False,
+                        "message": "Latitude must be between -90 and 90."
+                    }), 400
+
+                if field == "longitude" and not -180 <= value <= 180:
+                    return jsonify({
+                        "success": False,
+                        "message": "Longitude must be between -180 and 180."
+                    }), 400
+
+                updates[field] = value
+
+            else:
+                if not isinstance(value, str):
+                    return jsonify({
+                        "success": False,
+                        "message": f"Invalid value for {field}."
+                    }), 400
+
+                updates[field] = value.strip()
 
     if not updates:
         return jsonify({
@@ -217,3 +249,47 @@ def reset_dealer_password(dealer_id):
             "success": False,
             "message": str(error)
         }), 400
+
+@dealers_bp.route("/map-locations", methods=["GET"])
+def get_dealer_map_locations():
+    dealers = get_db().dealers.find(
+        {
+            "status": "approved",
+            "is_active": True,
+            "latitude": {"$exists": True},
+            "longitude": {"$exists": True}
+        },
+        {
+            "_id": 0,
+            "latitude": 1,
+            "longitude": 1,
+            "address": 1
+        }
+    )
+
+    locations = []
+
+    for dealer in dealers:
+        try:
+            latitude = float(dealer["latitude"])
+            longitude = float(dealer["longitude"])
+
+            if not (-90 <= latitude <= 90):
+                continue
+
+            if not (-180 <= longitude <= 180):
+                continue
+
+            locations.append({
+                "latitude": latitude,
+                "longitude": longitude
+            })
+
+        except (TypeError, ValueError, KeyError):
+            continue
+
+    return jsonify({
+        "success": True,
+        "total": len(locations),
+        "locations": locations
+    }), 200

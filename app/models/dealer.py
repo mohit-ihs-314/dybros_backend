@@ -18,6 +18,8 @@ class Dealer:
         email: str = None,
         gst_number: str = None,
         address: str = None,
+        latitude: float = None,
+        longitude: float = None,
         created_by: str = None,
     ) -> str:
 
@@ -52,6 +54,8 @@ class Dealer:
             "email": email,
             "gst_number": gst_number.strip() if gst_number else None,
             "address": address.strip() if address else None,
+            "latitude": latitude,
+            "longitude": longitude,
             "password_hash": hash_password(password),
             "status": "approved",
             "is_active": True,
