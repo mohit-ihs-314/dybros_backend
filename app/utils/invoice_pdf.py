@@ -2,6 +2,7 @@ from io import BytesIO
 from pathlib import Path
 from xml.sax.saxutils import escape
 import re
+import math
 
 from reportlab.lib import colors
 from reportlab.lib.enums import TA_RIGHT
@@ -287,6 +288,34 @@ def generate_invoice_pdf(invoice):
     buffer.seek(0)
     return buffer
 
+def consolidate_order_items(items):
+    consolidated = {}
+
+    for item in items:
+        key = (
+            str(item.get("product_id") or item.get("productId") or ""),
+            str(item.get("sku") or "").strip().upper(),
+            str(item.get("requested_model") or item.get("model") or "").strip().lower(),
+            str(item.get("requested_variant") or item.get("variant") or "").strip().lower(),
+        )
+
+        if key not in consolidated:
+            consolidated[key] = dict(item)
+            continue
+
+        existing = consolidated[key]
+
+        for field in ("quantity", "requested_quantity",
+                      "available_quantity", "pending_quantity"):
+            existing[field] = (
+                int(existing.get(field) or 0)
+                + int(item.get(field) or 0)
+            )
+
+        # Keep the existing product price; do not add prices together.
+
+    return list(consolidated.values())    
+
 
 def generate_order_availability_pdf(order):
     """Create a dealer-facing stock availability snapshot for a submitted order.
@@ -564,7 +593,7 @@ def generate_order_availability_pdf(order):
             try:
                 unit_price = float(raw_price) if has_price else None
                 if unit_price is not None and (
-                    unit_price < 0 or not __import__("math").isfinite(unit_price)
+                    unit_price < 0 or not math.isfinite(unit_price)
                 ):
                     unit_price = None
             except (TypeError, ValueError):
@@ -582,29 +611,6 @@ def generate_order_availability_pdf(order):
             })
 
 
-    for item in order.get("items", []):
-        requested = int(
-            item.get("requested_quantity", item.get("quantity", 0)) or 0
-        )
-        available = int(item.get("available_quantity", requested) or 0)
-        pending = int(
-            item.get("pending_quantity", max(0, requested - available)) or 0
-        )
-
-        display_name, display_sku = requested_product_details(item)
-
-        row = {
-            "name": display_name,
-            "sku": display_sku,
-            "requested": requested,
-            "available": available,
-            "pending": pending,
-        }
-
-        if pending <= 0 and available >= requested:
-            in_stock.append(row)
-        else:
-            not_fully_available.append(row)
 
     
     def availability_panel(title, rows, header_color, empty_message):
