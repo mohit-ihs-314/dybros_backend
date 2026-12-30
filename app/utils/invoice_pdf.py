@@ -351,6 +351,27 @@ def generate_order_availability_pdf(order):
         textColor=colors.HexColor("#7A4B00"),
     ))
 
+
+    styles.add(ParagraphStyle(
+        name="AvailabilitySection",
+        parent=styles["Heading2"],
+        fontName="ArialUnicode",
+        fontSize=11,
+        leading=15,
+        textColor=colors.HexColor("#172033"),
+        spaceAfter=5,
+    ))
+
+    styles.add(ParagraphStyle(
+        name="AvailabilityMoney",
+        parent=styles["Normal"],
+        fontName="ArialUnicode",
+        fontSize=8,
+        leading=11,
+        alignment=TA_RIGHT,
+    ))
+
+
     def safe(value):
         return escape(str(value if value not in (None, "") else "—"))
 
@@ -506,8 +527,60 @@ def generate_order_availability_pdf(order):
     story.append(meta)
     story.append(Spacer(1, 7 * mm))
 
+    
     in_stock = []
     not_fully_available = []
+    available_price_items = []
+
+    for item in order.get("items", []):
+        requested = int(
+            item.get("requested_quantity", item.get("quantity", 0)) or 0
+        )
+        available = int(item.get("available_quantity", requested) or 0)
+        pending = int(
+            item.get("pending_quantity", max(0, requested - available)) or 0
+        )
+
+        display_name, display_sku = requested_product_details(item)
+
+        row = {
+            "name": display_name,
+            "sku": display_sku,
+            "requested": requested,
+            "available": available,
+            "pending": pending,
+        }
+
+        if pending <= 0 and available >= requested:
+            in_stock.append(row)
+        else:
+            not_fully_available.append(row)
+
+        # Include every product with available stock in the price summary.
+        if available > 0:
+            raw_price = item.get("price")
+            has_price = raw_price is not None and str(raw_price).strip() != ""
+
+            try:
+                unit_price = float(raw_price) if has_price else None
+                if unit_price is not None and (
+                    unit_price < 0 or not __import__("math").isfinite(unit_price)
+                ):
+                    unit_price = None
+            except (TypeError, ValueError):
+                unit_price = None
+
+            available_price_items.append({
+                "name": display_name,
+                "sku": display_sku,
+                "quantity": available,
+                "price": unit_price,
+                "amount": (
+                    round(available * unit_price, 2)
+                    if unit_price is not None else None
+                ),
+            })
+
 
     for item in order.get("items", []):
         requested = int(
@@ -662,6 +735,123 @@ def generate_order_availability_pdf(order):
         ]))
 
         story.append(columns)
+
+    
+    story.append(Spacer(1, 7 * mm))
+
+    # ---------------------------------------------------------
+    # AVAILABLE PRODUCTS - PRICE SUMMARY
+    # ---------------------------------------------------------
+
+    story.append(Paragraph(
+        "AVAILABLE PRODUCTS - PRICE SUMMARY",
+        styles["AvailabilitySection"],
+    ))
+
+    def availability_money(value):
+        if value is None:
+            return Paragraph(
+                "Pending quote",
+                styles["AvailabilitySmall"],
+            )
+
+        formatted = f"{value:,.2f}"
+        return Paragraph(
+            f'<font name="RupeeFont">₹</font>{formatted}',
+            styles["AvailabilityMoney"],
+        )
+
+    price_data = [[
+        "PRODUCT",
+        "SKU",
+        "AVAILABLE QTY",
+        "UNIT PRICE",
+        "AMOUNT",
+    ]]
+
+    grand_total = 0.0
+    priced_quantity = 0
+    unpriced_count = 0
+
+    for item in available_price_items:
+        price_data.append([
+            Paragraph(
+                f"<b>{safe(item['name'])}</b>",
+                styles["AvailabilityProduct"],
+            ),
+            Paragraph(
+                safe(item["sku"]),
+                styles["AvailabilitySmall"],
+            ),
+            str(item["quantity"]),
+            availability_money(item["price"]),
+            availability_money(item["amount"]),
+        ])
+
+        if item["amount"] is not None:
+            grand_total += item["amount"]
+            priced_quantity += item["quantity"]
+        else:
+            unpriced_count += 1
+
+    if not available_price_items:
+        price_data.append([
+            Paragraph(
+                "No products currently available.",
+                styles["AvailabilitySmall"],
+            ),
+            "",
+            "",
+            "",
+            "",
+        ])
+
+    price_data.append([
+        Paragraph("<b>GRAND TOTAL</b>", styles["AvailabilityProduct"]),
+        "",
+        str(priced_quantity),
+        "",
+        availability_money(round(grand_total, 2)),
+    ])
+
+    price_table = Table(
+        price_data,
+        colWidths=[
+            58 * mm,
+            34 * mm,
+            25 * mm,
+            27 * mm,
+            30 * mm,
+        ],
+        repeatRows=1,
+        hAlign="LEFT",
+    )
+
+    price_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#151515")),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, -1), "ArialUnicode"),
+        ("FONTSIZE", (0, 0), (-1, 0), 7),
+        ("GRID", (0, 0), (-1, -2), 0.4, colors.HexColor("#DDE1E6")),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#F2F4F6")),
+        ("LINEABOVE", (0, -1), (-1, -1), 1, colors.HexColor("#172033")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (2, 1), (-1, -1), "RIGHT"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("TOPPADDING", (0, 0), (-1, -1), 8),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+    ]))
+
+    story.append(price_table)
+
+    if unpriced_count:
+        story.append(Spacer(1, 2 * mm))
+        story.append(Paragraph(
+            f"{unpriced_count} available product(s) have no assigned price. "
+            "These are excluded from the grand total until quoted.",
+            styles["AvailabilitySmall"],
+        ))
 
     story.append(Spacer(1, 7 * mm))
 

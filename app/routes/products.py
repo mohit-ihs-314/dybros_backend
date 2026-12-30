@@ -20,12 +20,18 @@ products_bp = Blueprint(
 )
 
 
+
 def _configure_cloudinary():
     cloud_name = getattr(Config, "CLOUDINARY_CLOUD_NAME", None)
     api_key = getattr(Config, "CLOUDINARY_API_KEY", None)
     api_secret = getattr(Config, "CLOUDINARY_API_SECRET", None)
+
     if not all((cloud_name, api_key, api_secret)):
-        raise RuntimeError("Cloudinary is not configured. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET.")
+        raise RuntimeError(
+            "Cloudinary is not configured. Set CLOUDINARY_CLOUD_NAME, "
+            "CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET."
+        )
+
     cloudinary.config(
         cloud_name=cloud_name,
         api_key=api_key,
@@ -34,44 +40,116 @@ def _configure_cloudinary():
     )
 
 
+ALLOWED_IMAGE_EXTENSIONS = {"jpg", "jpeg", "png", "webp"}
+MAX_IMAGE_SIZE = 10 * 1024 * 1024  # 10 MB per image
+
+
+def _validate_image(file):
+    if not file or not file.filename:
+        raise ValueError("No image selected.")
+
+    extension = file.filename.rsplit(".", 1)[-1].lower()
+
+    if extension not in ALLOWED_IMAGE_EXTENSIONS:
+        raise ValueError("Only JPG, JPEG, PNG and WEBP images are allowed.")
+
+    file.seek(0, 2)
+    file_size = file.tell()
+    file.seek(0)
+
+    if file_size > MAX_IMAGE_SIZE:
+        raise ValueError("Each image must be smaller than 10 MB.")
+
+    if file_size == 0:
+        raise ValueError("The selected image is empty.")
+
+
 @products_bp.route("/upload-images", methods=["POST"])
 @admin_required
 def upload_product_images():
     try:
         _configure_cloudinary()
+
         model_image_url = None
         product_image_urls = []
 
         model_file = request.files.get("model_image")
+
         if model_file and model_file.filename:
+            _validate_image(model_file)
+
             result = cloudinary.uploader.upload(
-                model_file, folder="dyabros/products/models", resource_type="image"
+                model_file,
+                folder="dyabros/products/models",
+                resource_type="image",
+                transformation=[
+                    {"width": 1600, "height": 1600, "crop": "limit"},
+                    {"quality": "auto"},
+                    {"fetch_format": "auto"},
+                ],
             )
+
             model_image_url = result.get("secure_url")
 
+            if not model_image_url:
+                raise RuntimeError("Cloudinary did not return a model image URL.")
+
         product_files = request.files.getlist("product_images")
+
         for image_file in product_files:
             if not image_file or not image_file.filename:
                 continue
+
+            _validate_image(image_file)
+
             result = cloudinary.uploader.upload(
-                image_file, folder="dyabros/products", resource_type="image"
+                image_file,
+                folder="dyabros/products",
+                resource_type="image",
+                transformation=[
+                    {"width": 1600, "height": 1600, "crop": "limit"},
+                    {"quality": "auto"},
+                    {"fetch_format": "auto"},
+                ],
             )
+
             secure_url = result.get("secure_url")
+
             if secure_url:
                 product_image_urls.append(secure_url)
 
         if not model_image_url and not product_image_urls:
-            return jsonify({"success": False, "message": "Choose at least one image to upload."}), 400
+            return jsonify({
+                "success": False,
+                "message": "Choose at least one image to upload."
+            }), 400
 
         return jsonify({
             "success": True,
+            "message": "Images uploaded successfully.",
             "model_image": model_image_url,
             "images": product_image_urls,
         }), 200
+
+    except ValueError as error:
+        return jsonify({
+            "success": False,
+            "message": str(error)
+        }), 400
+
     except RuntimeError as error:
-        return jsonify({"success": False, "message": str(error)}), 503
-    except Exception as error:
-        return jsonify({"success": False, "message": f"Image upload failed: {error}"}), 500
+        return jsonify({
+            "success": False,
+            "message": str(error)
+        }), 503
+
+    except Exception:
+        products_bp.logger.exception("Product image upload failed")
+
+        return jsonify({
+            "success": False,
+            "message": "Image upload failed. Check the backend logs."
+        }), 500
 
 
 

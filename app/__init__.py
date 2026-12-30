@@ -15,6 +15,7 @@ from app.routes.dealers import dealers_bp
 from app.routes.invoices import invoices_bp
 from app.routes.presence import presence_bp
 from app.routes.carts import carts_bp
+from app.routes.media import media_bp
 
 
 def create_app():
@@ -38,6 +39,13 @@ def create_app():
     # --------------------------------------------------
 
     cors_origins = Config.FRONTEND_ORIGINS
+
+    if isinstance(cors_origins, str):
+        cors_origins = [
+            origin.strip().rstrip("/")
+            for origin in cors_origins.split(",")
+            if origin.strip()
+        ]
 
     CORS(
         app,
@@ -63,10 +71,7 @@ def create_app():
         max_age=600
     )
 
-    app.logger.info(
-        "CORS allowed origins: %s",
-        cors_origins
-    )
+    app.logger.info("CORS allowed origins: %s", cors_origins)
 
     # --------------------------------------------------
     # JWT INITIALIZATION
@@ -103,5 +108,6 @@ def create_app():
     app.register_blueprint(invoices_bp)
     app.register_blueprint(presence_bp)
     app.register_blueprint(carts_bp)
+    app.register_blueprint(media_bp)
 
     return app
